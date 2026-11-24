@@ -220,7 +220,7 @@ try {
     }
 }
 catch {
-    Write-Log "Не удалось удалить ключ $StoragePol : $($_.Exception.Message)" 'WARN'
+    Write-Log ('Не удалось удалить ключ ' + $StoragePol + ': ' + $_.Exception.Message) 'WARN'
 }
 
 # ============================================================================
