@@ -227,23 +227,37 @@ try {
     $backupPaths += (Join-Path $script:LogDir $script:BackupRegName)
 
     $exported = $false
-    foreach ($bp in $backupPaths) {
-        try {
-            & reg.exe export 'HKLM\SOFTWARE\Policies\Microsoft\Windows\DeviceInstall' `
-                             $bp /y 2>&1 | Out-Null
-            if (Test-Path $bp) {
-                Write-Log "Резервная копия ветки DeviceInstall сохранена: $bp"
-                $exported = $true
-                # одна копия достаточна, но делаем и на рабочий стол, и в C:\Temp
+    $regKeyPath = 'HKLM\SOFTWARE\Policies\Microsoft\Windows\DeviceInstall'
+    # Проверяем существование ветки ДО попытки экспорта (reg.exe возвращает ошибку,
+    # если ветки ещё нет — на чистых системах это нормальная ситуация).
+    $keyExists = Test-Path 'Registry::HKEY_LOCAL_MACHINE\SOFTWARE\Policies\Microsoft\Windows\DeviceInstall'
+    if ($keyExists) {
+        foreach ($bp in $backupPaths) {
+            try {
+                $dir = Split-Path -Parent $bp
+                if ($dir -and -not (Test-Path $dir)) {
+                    New-Item -ItemType Directory -Path $dir -Force | Out-Null
+                }
+                $regOut = & reg.exe export $regKeyPath $bp /y 2>&1
+                if ((Test-Path $bp) -and ((Get-Item $bp).Length -gt 0)) {
+                    Write-Log "Резервная копия ветки DeviceInstall сохранена: $bp"
+                    $exported = $true
+                }
+                else {
+                    Write-Log "Не удалось создать резервную копию в '$bp': $($regOut -join ' ')" 'WARN'
+                }
+            }
+            catch {
+                Write-Log "Не удалось создать резервную копию в '$bp': $($_.Exception.Message)" 'WARN'
             }
         }
-        catch {
-            Write-Log "Не удалось создать резервную копию в '$bp': $($_.Exception.Message)" 'WARN'
+        if (-not $exported) {
+            Write-Log 'Ветка DeviceInstall существует, но экспорт не выполнен.' 'WARN'
         }
     }
-    if (-not $exported) {
-        # Ветки может ещё не существовать — это нормально, фиксируем в логе
-        Write-Log 'Ветка DeviceInstall отсутствует или не экспортирована — создание копии пропущено (ветка будет создана).' 'WARN'
+    else {
+        # Ветки ещё нет (чистая система) — создавать нечего, фиксируем в логе
+        Write-Log 'Ветка DeviceInstall отсутствует — резервное копирование не требуется (ветка будет создана программой).' 'INFO'
     }
 }
 catch {
@@ -283,11 +297,21 @@ try {
     }
     else {
         Write-Log 'Создаём локальную учётную запись Adm...'
-        New-LocalUser -Name 'Adm' `
-                      -Password (ConvertTo-SecureString $admPassword -AsPlainText -Force) `
-                      -FullName 'Администратор безопасности' `
-                      -Description 'Локальная административная учётная запись (USB Lockdown)' `
-                      -PasswordNeverExpires -AccountNeverExpires | Out-Null
+        # ВАЖНО: лимит поля Description в SAM — 48 символов.
+        $admDesc = 'Adm - USB Lockdown'   # 18 символов, заведомо в пределах лимита
+        try {
+            New-LocalUser -Name 'Adm' `
+                          -Password (ConvertTo-SecureString $admPassword -AsPlainText -Force) `
+                          -FullName 'Adm' `
+                          -Description $admDesc `
+                          -PasswordNeverExpires -AccountNeverExpires -ErrorAction Stop | Out-Null
+        }
+        catch {
+            # Повторная попытка без Description/FullName на случай нестандартных ограничений
+            New-LocalUser -Name 'Adm' `
+                          -Password (ConvertTo-SecureString $admPassword -AsPlainText -Force) `
+                          -PasswordNeverExpires -AccountNeverExpires -ErrorAction Stop | Out-Null
+        }
     }
 
     # Добавление в группу администраторов (локализованную)
@@ -430,24 +454,37 @@ foreach ($key in @($ExplorerPolHKLM, $ExplorerPolHKCU)) {
 # ============================================================================
 # Шаг 8. Отключение гостевой учётной записи (Гость / Guest)
 # ============================================================================
-foreach ($guestName in @('Гость', 'Guest')) {
-    $g = Get-LocalUser -Name $guestName -ErrorAction SilentlyContinue
-    if ($g) {
-        if ($g.Enabled) {
-            Disable-LocalUser -Name $guestName
-            Write-Log "Гостевая учётная запись '$guestName' отключена."
-        }
-        else {
-            Write-Log "Гостевая учётная запись '$guestName' уже отключена."
-        }
-    }
-    else {
-        Write-Log "Учётная запись '$guestName' не найдена — пропуск."
+# Находим встроенную учётную запись гостя по SID (S-1-5-21-...-501),
+# а не по имени — на русских системах она называется 'Гость'.
+$guestUsers = @()
+try {
+    $guestSid = New-Object System.Security.Principal.SecurityIdentifier(
+        [System.Security.Principal.WellKnownSidType]::GuestSid, $null)
+    # WellKnownSid для гостей строится от домена машины
+    $domSid = (Get-CimInstance Win32_ComputerSystem).Domain
+    foreach ($u in Get-LocalUser -ErrorAction SilentlyContinue) {
+        if ($u.SID.Value -like '*-501') { $guestUsers += $u }
     }
 }
-# Страховка через net user (работает даже при проблемах с командлетами)
-& net user 'Гость' /active:no 2>&1 | Out-Null
-& net user 'Guest'  /active:no 2>&1 | Out-Null
+catch { }
+# Дополнительно ищем по именам (страховка)
+foreach ($gn in @('Гость','Guest')) {
+    $g = Get-LocalUser -Name $gn -ErrorAction SilentlyContinue
+    if ($g -and ($guestUsers.SID -notcontains $g.SID)) { $guestUsers += $g }
+}
+if ($guestUsers.Count -eq 0) {
+    Write-Log 'Гостевая учётная запись не найдена — пропуск.'
+}
+foreach ($g in $guestUsers) {
+    $guestName = $g.Name
+    if ($g.Enabled) {
+        try { Disable-LocalUser -Name $guestName -ErrorAction Stop; Write-Log "Гостевая учётная запись '$guestName' отключена." }
+        catch { & net user $guestName /active:no 2>&1 | Out-Null; Write-Log "Гостевая учётная запись '$guestName' отключена (net user)." }
+    }
+    else {
+        Write-Log "Гостевая учётная запись '$guestName' уже отключена."
+    }
+}
 
 # ============================================================================
 # Шаг 9. Автоматическая блокировка экрана (10 минут + пароль)
