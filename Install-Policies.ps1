@@ -300,11 +300,13 @@ try {
         # ВАЖНО: лимит поля Description в SAM — 48 символов.
         $admDesc = 'Adm - USB Lockdown'   # 18 символов, заведомо в пределах лимита
         try {
+            $admDescription = 'Локальный админ USB Lockdown'
+
             New-LocalUser -Name 'Adm' `
-                          -Password (ConvertTo-SecureString $admPassword -AsPlainText -Force) `
-                          -FullName 'Adm' `
-                          -Description $admDesc `
-                          -PasswordNeverExpires -AccountNeverExpires -ErrorAction Stop | Out-Null
+              -Password (ConvertTo-SecureString $admPassword -AsPlainText -Force) `
+              -FullName 'Администратор безопасности' `
+              -Description $admDescription `
+              -PasswordNeverExpires -AccountNeverExpires | Out-Null
         }
         catch {
             # Повторная попытка без Description/FullName на случай нестандартных ограничений

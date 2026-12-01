@@ -25,8 +25,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\Unlock-Policies.ps1
 Компиляция в `.exe` (опционально, через [PS2EXE](https://github.com/MScholtes/PS2EXE)):
 
 ```powershell
-ps2exe .\Install-Policies.ps1 .\Install-Policies.exe /NET48 /NO_CONSOLE
-ps2exe .\Unlock-Policies.ps1  .\Unlock-Policies.exe  /NET48 /NO_CONSOLE
+ps2exe .\Install-Policies.ps1 .\Install-Policies.exe -noConsole
+ps2exe .\Unlock-Policies.ps1  .\Unlock-Policies.exe  -noConsole
 ```
 
 ---
